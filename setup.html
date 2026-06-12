@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang='en'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width,initial-scale=1'>
+<title>Cedar Grove RFID Setup</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:Arial,sans-serif;background:#0d1117;color:#e6edf3;
+       min-height:100vh;display:flex;justify-content:center;
+       align-items:flex-start;padding:24px 16px}
+  .card{background:#161b22;border:1px solid #30363d;border-radius:12px;
+        padding:28px;width:100%;max-width:480px}
+  .logo{font-size:1.5em;font-weight:700;color:#58a6ff;margin-bottom:4px}
+  .sub{color:#8b949e;font-size:.85em;margin-bottom:24px}
+  label{display:block;margin:16px 0 5px;font-size:.85em;color:#8b949e;
+        font-weight:600;letter-spacing:.05em;text-transform:uppercase}
+  select,input[type=text],input[type=password],textarea{
+    width:100%;padding:10px 12px;border-radius:8px;
+    border:1px solid #30363d;background:#0d1117;color:#e6edf3;
+    font-size:.95em;resize:vertical}
+  textarea{min-height:72px;font-family:monospace;font-size:.78em}
+  .row{display:flex;gap:10px;align-items:stretch}
+  .row select{flex:1;min-width:0}
+  .scan-btn{padding:0 16px;background:#21262d;color:#c9d1d9;
+            border:1px solid #30363d;border-radius:8px;cursor:pointer;
+            font-size:.9em;white-space:nowrap;flex-shrink:0}
+  .scan-btn:hover{background:#30363d}
+  .scan-btn:disabled{opacity:.5;cursor:default}
+  .pass-wrap{position:relative}
+  .show-btn{position:absolute;right:10px;top:50%;transform:translateY(-50%);
+            background:none;border:none;color:#58a6ff;cursor:pointer;font-size:.8em}
+  .save-btn{margin-top:24px;width:100%;padding:13px;background:#238636;
+            color:#fff;border:none;border-radius:8px;font-size:1em;
+            cursor:pointer;font-weight:600}
+  .save-btn:hover{background:#2ea043}
+  .save-btn:disabled{background:#21262d;color:#8b949e;cursor:default}
+  .divider{border:none;border-top:1px solid #21262d;margin:20px 0}
+  .status{margin-top:12px;padding:10px 14px;border-radius:8px;
+          font-size:.85em;display:none}
+  .status.err{background:#3d1c1c;border:1px solid #f85149;color:#f85149;display:block}
+  .status.ok {background:#1c3d2a;border:1px solid #3fb950;color:#3fb950;display:block}
+  .status.info{background:#1c2a3d;border:1px solid #58a6ff;color:#58a6ff;display:block}
+  .note{color:#8b949e;font-size:.78em;line-height:1.5;margin-top:8px}
+  .strength{display:inline-block;padding:2px 6px;border-radius:4px;
+            font-size:.75em;margin-left:6px}
+  .str-good{background:#1c3d2a;color:#3fb950}
+  .str-ok  {background:#3d3a1c;color:#d29922}
+  .str-weak{background:#3d1c1c;color:#f85149}
+  #networkList{max-height:200px;overflow-y:auto}
+</style>
+</head>
+<body>
+<div class='card'>
+  <div class='logo'>🐄 Cedar Grove RFID</div>
+  <div class='sub'>WiFi &amp; Script Setup</div>
+
+  <form method='POST' action='/save' id='setupForm'>
+
+    <label>WiFi Network</label>
+    <div class='row'>
+      <select name='ssid' id='ssidSel' size='1'>
+        <option value=''>-- Tap Scan to find networks --</option>
+      </select>
+      <button type='button' class='scan-btn' id='scanBtn' onclick='doScan()'>
+        ↺ Scan
+      </button>
+    </div>
+    <div id='scanStatus' class='note' style='margin-top:6px'></div>
+
+    <label>SSID (auto-filled or type manually)</label>
+    <input type='text' name='ssid_manual' id='manualSSID'
+           placeholder='Network name' autocomplete='off'>
+
+    <label>Password</label>
+    <div class='pass-wrap'>
+      <input type='password' name='pass' id='passField'
+             placeholder='Leave blank for open networks' autocomplete='off'>
+      <button type='button' class='show-btn' id='showBtn'
+        onclick="var f=document.getElementById('passField');
+                 f.type=f.type=='password'?'text':'password';
+                 document.getElementById('showBtn').textContent=
+                   f.type=='password'?'Show':'Hide'">Show</button>
+    </div>
+
+    <hr class='divider'>
+
+    <label>Google Apps Script URL</label>
+    <textarea name='url' id='scriptURL'
+      placeholder='https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec'
+    ></textarea>
+    <div class='note'>
+      In Google Sheets → Extensions → Apps Script → Deploy → Manage deployments.<br>
+      Copy the Web App URL and paste it above.
+    </div>
+
+    <div class='status' id='statusMsg'></div>
+
+    <button type='submit' class='save-btn' id='saveBtn'>
+      Save &amp; Connect
+    </button>
+  </form>
+
+  <div class='note' style='margin-top:18px'>
+    After saving, the device connects to your WiFi and restarts.<br>
+    To reconfigure later, tap <strong>WiFi Setup</strong> on the main screen.
+  </div>
+</div>
+
+<script>
+// On page load, pre-fill saved values injected by the ESP32
+// (ESP32 replaces {{SAVED_SSID}} and {{SAVED_URL}} before serving)
+window.addEventListener('DOMContentLoaded', function() {
+  var savedSSID = '{{SAVED_SSID}}';
+  var savedURL  = '{{SAVED_URL}}';
+  if (savedSSID && savedSSID !== '{{SAVED_SSID}}') {
+    document.getElementById('manualSSID').value = savedSSID;
+  }
+  if (savedURL && savedURL !== '{{SAVED_URL}}') {
+    document.getElementById('scriptURL').value = savedURL;
+  }
+  // Auto-scan on load
+  doScan();
+});
+
+function doScan() {
+  var btn    = document.getElementById('scanBtn');
+  var status = document.getElementById('scanStatus');
+  var sel    = document.getElementById('ssidSel');
+
+  btn.disabled = true;
+  btn.textContent = 'Scanning...';
+  status.textContent = 'Scanning for networks...';
+
+  fetch('/scan')
+    .then(function(r) { return r.json(); })
+    .then(function(networks) {
+      sel.innerHTML = '<option value="">-- Select a network --</option>';
+      if (!networks || networks.length === 0) {
+        status.textContent = 'No networks found. Try again.';
+        btn.disabled = false;
+        btn.textContent = '↺ Scan';
+        return;
+      }
+      networks.forEach(function(n) {
+        var opt = document.createElement('option');
+        opt.value = n.ssid;
+        var lock = n.open ? '' : ' 🔒';
+        var rssi = parseInt(n.rssi);
+        var bars = rssi > -60 ? '████' : rssi > -75 ? '███░' : '██░░';
+        opt.textContent = n.ssid + lock + '  ' + bars + '  (' + n.rssi + ' dBm)';
+        sel.appendChild(opt);
+      });
+
+      // Re-select saved SSID if present
+      var saved = document.getElementById('manualSSID').value;
+      if (saved) {
+        for (var i = 0; i < sel.options.length; i++) {
+          if (sel.options[i].value === saved) {
+            sel.selectedIndex = i;
+            break;
+          }
+        }
+      }
+
+      status.textContent = networks.length + ' networks found.';
+      btn.disabled = false;
+      btn.textContent = '↺ Scan';
+    })
+    .catch(function() {
+      status.textContent = 'Scan failed — try again.';
+      btn.disabled = false;
+      btn.textContent = '↺ Scan';
+    });
+}
+
+// When dropdown selection changes, fill the manual SSID field
+document.getElementById('ssidSel').addEventListener('change', function() {
+  if (this.value) {
+    document.getElementById('manualSSID').value = this.value;
+  }
+});
+
+// Form validation before submit
+document.getElementById('setupForm').addEventListener('submit', function(e) {
+  var ssid = document.getElementById('manualSSID').value.trim() ||
+             document.getElementById('ssidSel').value.trim();
+  var url  = document.getElementById('scriptURL').value.trim();
+  var st   = document.getElementById('statusMsg');
+
+  if (!ssid) {
+    e.preventDefault();
+    st.className = 'status err';
+    st.textContent = 'Please select or enter a network name.';
+    return;
+  }
+  if (!url || !url.startsWith('https://script.google.com')) {
+    e.preventDefault();
+    st.className = 'status err';
+    st.textContent = 'Please enter a valid Google Apps Script URL.';
+    return;
+  }
+  st.className = 'status ok';
+  st.textContent = 'Saving credentials and connecting...';
+  document.getElementById('saveBtn').disabled = true;
+  document.getElementById('saveBtn').textContent = 'Connecting...';
+});
+</script>
+</body>
+</html>
